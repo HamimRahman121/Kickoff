@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import { connection } from "./database";
-import { createAccount } from "@/modules/auth/services/auth-service";
+import { createAdmin } from "@/modules/auth/services/auth-service";
 import { signUpSchema } from "@/contracts/auth/F0001-session/sign-up.types";
 import { setup } from "./setup";
 
@@ -27,7 +27,7 @@ async function initialize() {
         throw Error(
           "Provide a name, email and ADMIN_PASSWORD (12–128 characters).",
         );
-      await createAccount(db, result.data, "admin");
+      await createAdmin(db, result.data);
       console.log("Admin created.");
       return;
     }

@@ -1,3 +1,7 @@
+import { startVerification } from "./verification-service";
+import { adminAuth, verify } from "../handlers/session.handlers";
+import { users, pendingEmails } from "@/shared/api/schema";
+import { adminCookie, sessionCookie } from "../constants/session";
 import { dashboard } from "@/modules/admin/dashboard/services/dashboard-service";
 import { dataSource } from "@/shared/api/http";
 import test from "node:test";
@@ -6,7 +10,7 @@ import { PGlite } from "@electric-sql/pglite";
 import { drizzle } from "drizzle-orm/pglite";
 import { NextRequest } from "next/server";
 import { setup } from "@/shared/api/setup";
-import { createAccount } from "./auth-service";
+import { createAdmin } from "./auth-service";
 import { login, register, session, logout } from "../handlers/session.handlers";
 import { GET, POST } from "@/app/api/orders/route";
 import { GET as allOrders } from "@/app/api/admin/orders/route";
@@ -30,7 +34,7 @@ test("role boundaries, checkout ownership and session lifecycle", async (t) => {
     password: customer.password,
   };
   const admin = { ...credentials, email: "admin@example.com" };
-  await createAccount(db, { ...admin, name: "Admin" }, "admin");
+  await createAdmin(db, { ...admin, name: "Admin" });
   const request = (
     payload?: unknown,
     cookie = "",
@@ -50,31 +54,90 @@ test("role boundaries, checkout ownership and session lifecycle", async (t) => {
     (await register(request(customer, "", "https://other.test"))).status,
     403,
   );
-  const result = await register(request(customer));
-  assert.equal(result.status, 201);
-  assert.equal(JSON.stringify(await result.json()).includes("password"), false);
-  assert.equal((await register(request(customer))).status, 409);
+  process.env.APP_ORIGIN = "https://example.test";
+  process.env.AUTH_EMAIL_FROM = "sender@example.test";
+  process.env.RESEND_API_KEY = "fake";
+  const emails: string[] = [];
+  t.mock.method(
+    globalThis,
+    "fetch",
+    async (_url: string, options: RequestInit) => {
+      emails.push(JSON.parse(String(options.body)).text);
+      return new Response("{}");
+    },
+  );
+  await startVerification(db, admin.email, false);
+  assert.equal(emails.length, 0);
+  await startVerification(db, credentials.email, true);
+  assert.equal((await db.select().from(users)).length, 1);
+  assert.equal((await db.select().from(sessions)).length, 0);
+  assert.equal((await login(request(credentials))).status, 401);
+  const old = emails[0].split("#")[1];
+  assert.notEqual((await db.select().from(pendingEmails))[0].digest, old);
+  await startVerification(db, credentials.email, true);
+  const finish = {
+    name: customer.name,
+    password: credentials.password,
+    token: emails[1].split("#")[1],
+  };
+  assert.equal((await verify(request({ ...finish, token: old }))).status, 400);
+  assert.equal(
+    (await verify(request({ ...finish, role: "admin" }))).status,
+    400,
+  );
+  const results = await Promise.all([
+    verify(request(finish)),
+    verify(request(finish)),
+  ]);
+  assert.deepEqual(results.map((r) => r.status).sort(), [200, 400]);
+  assert.equal((await db.select().from(sessions)).length, 0);
+  await startVerification(db, credentials.email, false);
+  assert.equal(emails.length, 2);
+  assert.equal((await login(request(admin))).status, 401);
+  assert.equal((await adminAuth.login(request(credentials))).status, 401);
   assert.equal(
     (await login(request({ ...credentials, password: "wrong-password" })))
       .status,
     401,
   );
-  async function signIn(data: typeof credentials) {
-    const res = await login(request(data));
+  async function signIn(data: typeof credentials, handler = login) {
+    const res = await handler(request(data));
     assert.equal(res.status, 200);
     const header = res.headers.get("set-cookie")!;
     assert.match(header, /HttpOnly/i);
     return header.split(";")[0];
   }
   const cookie = await signIn(credentials);
-  const root = await signIn(admin);
+  const root = await signIn(admin, adminAuth.login);
+  assert.ok(cookie.startsWith(sessionCookie + "="));
+  assert.ok(root.startsWith(adminCookie + "="));
+  const both = cookie + "; " + root;
+  assert.equal((await adminAuth.session(request(undefined, both))).status, 200);
+  assert.equal((await session(request(undefined, root))).status, 401);
+  assert.equal(
+    (
+      await adminAuth.session(
+        request(undefined, adminCookie + "=" + cookie.split("=")[1]),
+      )
+    ).status,
+    401,
+  );
+  assert.equal(
+    (
+      await session(
+        request(undefined, sessionCookie + "=" + root.split("=")[1]),
+      )
+    ).status,
+    401,
+  );
+
   assert.equal((await session(request(undefined, cookie))).status, 200);
   assert.equal((await GET(request())).status, 401);
-  assert.equal((await allOrders(request(undefined, cookie))).status, 403);
+  assert.equal((await allOrders(request(undefined, cookie))).status, 401);
   const update = { sku: "0-S", stock: 25 };
   assert.equal(
     (await PATCH(request(update, cookie, undefined, "PATCH"))).status,
-    403,
+    401,
   );
   assert.equal(
     (await PATCH(request({ ...update, stock: -1 }, root, undefined, "PATCH")))
@@ -106,10 +169,7 @@ test("role boundaries, checkout ownership and session lifecycle", async (t) => {
     (await (await GET(request(undefined, cookie))).json()).orders.length,
     1,
   );
-  assert.equal(
-    (await (await GET(request(undefined, root))).json()).orders.length,
-    0,
-  );
+  assert.equal((await GET(request(undefined, root))).status, 401);
   assert.equal(
     (await (await allOrders(request(undefined, root))).json()).orders.length,
     2,
@@ -117,7 +177,7 @@ test("role boundaries, checkout ownership and session lifecycle", async (t) => {
   const adminToken = root.split("=")[1];
   await assert.rejects(dashboard(db, undefined, {}), { status: 401 });
   await assert.rejects(dashboard(db, cookie.split("=")[1], {}), {
-    status: 403,
+    status: 401,
   });
   const overview = await dashboard(db, adminToken, {});
   assert.equal(overview.series.at(-1)?.value, 3100);
@@ -157,6 +217,7 @@ test("role boundaries, checkout ownership and session lifecycle", async (t) => {
   );
   assert.equal((await logout(request({}, cookie))).status, 200);
   assert.equal((await session(request(undefined, cookie))).status, 401);
+  assert.equal((await adminAuth.session(request(undefined, both))).status, 200);
   await db.update(sessions).set({ expires: new Date(0) });
   assert.equal((await allOrders(request(undefined, root))).status, 401);
 });

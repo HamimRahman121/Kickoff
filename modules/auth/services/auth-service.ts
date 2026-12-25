@@ -1,6 +1,6 @@
 import { randomBytes, createHash, scrypt, timingSafeEqual } from "node:crypto";
 import { and, eq, gt, lte, sql } from "drizzle-orm";
-import { attempts, users, sessions } from "@/shared/api/schema";
+import { attempts, users, sessions, verifiedEmails } from "@/shared/api/schema";
 import { ApiError, type DB } from "@/shared/api/http";
 import type { Credentials } from "@/contracts/auth/F0001-session/sign-in.types";
 import type { Registration } from "@/contracts/auth/F0001-session/sign-up.types";
@@ -27,28 +27,53 @@ function derive(password: string, salt: string) {
     ),
   );
 }
-export async function createAccount(
-  db: DB,
-  input: Registration,
-  role: RoleName = "customer",
-) {
+export async function encodePassword(password: string) {
   const salt = randomBytes(16).toString("hex");
-  const hash = await derive(input.password, salt);
+  return salt + ":" + (await derive(password, salt)).toString("hex");
+}
+export async function replacePassword(
+  db: DB,
+  id: string,
+  previous: string,
+  password: string,
+) {
+  const passwordHash = await encodePassword(password);
+  await db.transaction(async (tx) => {
+    const [saved] = await tx
+      .update(users)
+      .set({ passwordHash })
+      .where(and(eq(users.id, id), eq(users.passwordHash, previous)))
+      .returning({ id: users.id });
+    if (!saved) throw new ApiError(400, "invalid_reset");
+    await tx.delete(sessions).where(eq(sessions.userId, id));
+  });
+}
+export async function createAdmin(db: DB, input: Registration) {
+  const passwordHash = await encodePassword(input.password);
   const [row] = await db
     .insert(users)
     .values({
       name: input.name,
       email: input.email,
-      passwordHash: salt + ":" + hash.toString("hex"),
-      role,
+      passwordHash,
+      role: "admin",
     })
     .onConflictDoNothing()
     .returning();
   if (!row) throw new ApiError(409, "account_unavailable");
   return userSchema.parse(row);
 }
-export async function authenticate(db: DB, { email, password }: Credentials) {
-  const [row] = await db.select().from(users).where(eq(users.email, email));
+// Staff are provisioned out of band. Customer verification is bound to the exact current email.
+export const activeAccount = sql`(${users.role} = 'admin' OR EXISTS (SELECT 1 FROM ${verifiedEmails} WHERE ${verifiedEmails.userId} = ${users.id} AND ${verifiedEmails.email} = ${users.email}))`;
+export async function authenticate(
+  db: DB,
+  { email, password }: Credentials,
+  role: RoleName,
+) {
+  const [row] = await db
+    .select()
+    .from(users)
+    .where(and(eq(users.email, email), eq(users.role, role), activeAccount));
   const [salt, hash] = row?.passwordHash.split(":") ?? [
     "0".repeat(32),
     "0".repeat(128),
@@ -56,12 +81,12 @@ export async function authenticate(db: DB, { email, password }: Credentials) {
   const actual = await derive(password, salt);
   if (!timingSafeEqual(actual, Buffer.from(hash, "hex")) || !row)
     throw new ApiError(401, "invalid_credentials");
-  return userSchema.parse(row);
+  return { user: userSchema.parse(row), version: row.passwordHash };
 }
 export async function throttle(
   db: DB,
   email: string,
-  action: "register" | "login",
+  action: "register" | "login" | "admin-login" | "change" | "forgot",
 ) {
   const now = new Date();
   await db.delete(attempts).where(lte(attempts.expires, now));
@@ -77,26 +102,53 @@ export async function throttle(
       set: { count: sql`${attempts.count}+1` },
     })
     .returning();
-  if (bucket.count > 8) throw new ApiError(429, "try_later");
+  if (bucket.count > (action === "forgot" || action === "register" ? 3 : 8))
+    throw new ApiError(429, "try_later");
 }
-export async function issue(db: DB, userId: string, previous?: string) {
+export async function issue(
+  db: DB,
+  user: SessionUser,
+  version: string,
+  previous?: string,
+) {
   const token = randomBytes(32).toString("hex");
-  const expires = new Date(Date.now() + 7 * 86400000);
+  const { id: userId, role } = user;
+  const expires = new Date(
+    Date.now() + (role === "admin" ? 8 * 3600000 : 7 * 86400000),
+  );
   await db.transaction(async (tx) => {
+    {
+      const [unchanged] = await tx
+        .select({ id: users.id })
+        .from(users)
+        .where(
+          and(
+            eq(users.id, userId),
+            eq(users.role, role),
+            activeAccount,
+            eq(users.passwordHash, version),
+          ),
+        )
+        .for("update");
+      if (!unchanged) throw new ApiError(401, "invalid_credentials");
+    }
     await tx.delete(sessions).where(lte(sessions.expires, new Date()));
-    if (previous) await revoke(tx, previous);
+    if (previous) await revoke(tx, previous, role);
     await tx
       .insert(sessions)
-      .values({ digest: digest(token), userId, expires });
+      .values({ digest: digest(role + ":" + token), userId, expires });
   });
   return { token, expires };
 }
-export async function revoke(db: DB, token: string) {
-  await db.delete(sessions).where(eq(sessions.digest, digest(token)));
+export async function revoke(db: DB, token: string, role: RoleName) {
+  await db
+    .delete(sessions)
+    .where(eq(sessions.digest, digest(role + ":" + token)));
 }
 export async function identify(
   db: DB,
   token?: string,
+  role: RoleName = "customer",
 ): Promise<SessionUser | null> {
   if (!token) return null;
   const [row] = await db
@@ -109,7 +161,12 @@ export async function identify(
     .from(sessions)
     .innerJoin(users, eq(users.id, sessions.userId))
     .where(
-      and(eq(sessions.digest, digest(token)), gt(sessions.expires, new Date())),
+      and(
+        eq(sessions.digest, digest(role + ":" + token)),
+        gt(sessions.expires, new Date()),
+        eq(users.role, role),
+        activeAccount,
+      ),
     );
   if (!row) throw new ApiError(401, "invalid_session");
   return row;
@@ -118,8 +175,9 @@ export async function authorize(
   db: DB,
   token?: string,
   permission?: Permission,
+  role: RoleName = "customer",
 ) {
-  const user = await identify(db, token);
+  const user = await identify(db, token, role);
   if (!user) throw new ApiError(401, "sign_in_required");
   const allowed: readonly Permission[] = permissions[user.role];
   if (permission && !allowed.includes(permission))

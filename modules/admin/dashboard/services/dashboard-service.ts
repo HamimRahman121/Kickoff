@@ -18,7 +18,7 @@ export async function dashboard(
   token: string | undefined,
   params: unknown,
 ) {
-  const user = await authorize(db, token, "orders:all");
+  const user = await authorize(db, token, "orders:all", "admin");
   const options = filters.parse(params);
   const { view, q, zone, days } = options;
   const span = Number(days);

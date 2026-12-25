@@ -16,10 +16,12 @@ export const submitOrder = endpoint(async (req, db) => {
 });
 export function listOrders(scope: "own" | "all") {
   return endpoint(async (req, db) => {
+    const role = scope === "own" ? "customer" : "admin";
     const user = await authorize(
       db,
-      tokenOf(req),
+      tokenOf(req, role),
       scope === "own" ? "orders:own" : "orders:all",
+      role,
     );
     const { limit, offset } = orderQuery.parse(
       Object.fromEntries(req.nextUrl.searchParams),

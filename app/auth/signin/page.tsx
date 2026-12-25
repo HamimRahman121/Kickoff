@@ -1,8 +1,6 @@
-import AdminSignIn from "@/modules/auth/components/(form)/AdminSignIn";
-export default async function Page({
-  searchParams,
-}: {
-  searchParams: Promise<{ denied?: string }>;
-}) {
-  return <AdminSignIn denied={(await searchParams).denied === "1"} />;
+import AuthPage, {
+  type AuthParams,
+} from "@/modules/auth/components/pages/AuthPage";
+export default function Page({ searchParams }: { searchParams: AuthParams }) {
+  return <AuthPage mode="sign-in" params={searchParams} />;
 }

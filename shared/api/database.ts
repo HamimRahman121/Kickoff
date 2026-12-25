@@ -28,7 +28,13 @@ async function connect(allowLocal: boolean) {
   const { drizzle: embedded } = await import("drizzle-orm/pglite");
   const client = new PGlite(localPath);
   await client.waitReady;
-  return { db: embedded(client), close: () => client.close(), local: true };
+  const db = embedded(client);
+  // Upgrade persistent development databases on the same connection as the dev server.
+  if (process.env.NODE_ENV === "development") {
+    const { setup } = await import("./setup");
+    await setup(db);
+  }
+  return { db, close: () => client.close(), local: true };
 }
 
 // Share a single local database across Next.js dev reloads and API routes.

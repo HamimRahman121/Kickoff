@@ -1,4 +1,5 @@
 import {
+  UserRound,
   Heart,
   Menu,
   Search,
@@ -10,12 +11,14 @@ import { products } from "@/modules/store/constants/catalog";
 import { useState, useRef, useEffect } from "react";
 export const categories = ["All gear", ...new Set(products.map((p) => p[1]))];
 export function AppHeader({
+  signedIn,
   count,
   saved,
   filter,
   browse,
   open,
 }: {
+  signedIn: boolean;
   count: number;
   saved: number;
   filter: string;
@@ -97,6 +100,13 @@ export function AppHeader({
           >
             <Search />
           </button>
+          <a
+            className="icon"
+            href={signedIn ? "/account" : "/auth/signin"}
+            aria-label={signedIn ? "My account" : "Sign in"}
+          >
+            <UserRound fill={signedIn ? "var(--lime)" : "none"} />
+          </a>
           <button
             className="icon"
             aria-label={"Saved items, " + saved}

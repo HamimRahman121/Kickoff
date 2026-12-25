@@ -996,3 +996,26 @@ textarea {
     }
   }
 }
+@media (max-width: 385px) {
+  header .icon {
+    width: 32px;
+  }
+  header .brand {
+    font-size: 24px;
+  }
+}
+.adminProfile {
+  font-size: 13px;
+  padding-inline: 12px;
+  font-weight: 700;
+}
+@media (max-width: 900px) {
+  .adminProfile {
+    grid-column: 1;
+    grid-row: 3;
+  }
+  .backoffice .account {
+    grid-row: 1;
+    grid-column: 2;
+  }
+}

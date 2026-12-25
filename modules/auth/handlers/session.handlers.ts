@@ -1,42 +1,113 @@
-import type { NextRequest } from "next/server";
-import { body, json, endpoint } from "@/shared/api/http";
-import { permissions } from "@/shared/constants/permissions";
+import { after, type NextRequest } from "next/server";
+import { body, json, endpoint, ApiError } from "@/shared/api/http";
+import { permissions, type RoleName } from "@/shared/constants/permissions";
 import { signInSchema } from "@/contracts/auth/F0001-session/sign-in.types";
-import { signUpSchema } from "@/contracts/auth/F0001-session/sign-up.types";
+import { changeSchema } from "@/contracts/auth/F0001-session/password.types";
 import {
-  createAccount,
+  startSchema,
+  verifySchema,
+} from "@/contracts/auth/F0001-session/verification.types";
+import {
   authenticate,
   issue,
   revoke,
   authorize,
   throttle,
+  replacePassword,
 } from "../services/auth-service";
-const secure = process.env.NODE_ENV === "production";
-import { sessionCookie as name } from "../constants/session";
-const options = { httpOnly: true, secure, sameSite: "lax", path: "/" } as const;
-export const tokenOf = (req: NextRequest) => req.cookies.get(name)?.value;
+import {
+  startVerification,
+  completeVerification,
+  verificationEnabled,
+} from "../services/verification-service";
+import { sessionCookie, adminCookie } from "../constants/session";
+
+const options = {
+  httpOnly: true,
+  secure: process.env.NODE_ENV === "production",
+  sameSite: "lax",
+  path: "/",
+} as const;
+export const tokenOf = (req: NextRequest, role: RoleName = "customer") =>
+  req.cookies.get(role === "admin" ? adminCookie : sessionCookie)?.value;
 export const register = endpoint(async (req, db) => {
-  const input = signUpSchema.parse(await body(req));
-  await throttle(db, input.email, "register");
-  return json({ user: await createAccount(db, input) }, 201);
+  const { email } = startSchema.parse(await body(req));
+  if (!verificationEnabled())
+    throw new ApiError(503, "verification_unavailable");
+  await throttle(db, email, "register");
+  const bag = req.nextUrl.searchParams.get("bag") === "1";
+  // The same response and timing apply to new, verified and staff addresses.
+  after(async () => {
+    try {
+      await startVerification(db, email, bag);
+    } catch {
+      console.error("Kickoff email verification delivery failed");
+    }
+  });
+  return json({ ok: true }, 202);
 });
-export const login = endpoint(async (req, db) => {
-  const input = signInSchema.parse(await body(req));
-  await throttle(db, input.email, "login");
-  const user = await authenticate(db, input);
-  const { token, expires } = await issue(db, user.id, tokenOf(req));
-  const res = json({ user, permissions: permissions[user.role] });
-  res.cookies.set(name, token, { ...options, expires });
-  return res;
+export const verify = endpoint(async (req, db) => {
+  await completeVerification(db, verifySchema.parse(await body(req)));
+  return json({ ok: true });
 });
-export const session = endpoint(async (req, db) => {
-  const user = await authorize(db, tokenOf(req));
-  return json({ user, permissions: permissions[user.role] });
-});
-export const logout = endpoint(async (req, db) => {
-  const token = tokenOf(req);
-  if (token) await revoke(db, token);
-  const res = json({ ok: true });
-  res.cookies.set(name, "", { ...options, maxAge: 0 });
-  return res;
-});
+function sessionHandlers(role: RoleName) {
+  const name = role === "admin" ? adminCookie : sessionCookie;
+  function clear(status = 200) {
+    const res = json(
+      status === 200 ? { ok: true } : { error: "invalid_session" },
+      status,
+    );
+    res.cookies.set(name, "", { ...options, maxAge: 0 });
+    return res;
+  }
+  return {
+    login: endpoint(async (req, db) => {
+      const input = signInSchema.parse(await body(req));
+      await throttle(
+        db,
+        input.email,
+        role === "admin" ? "admin-login" : "login",
+      );
+      const { user, version } = await authenticate(db, input, role);
+      const { token, expires } = await issue(
+        db,
+        user,
+        version,
+        tokenOf(req, role),
+      );
+      const res = json({ user, permissions: permissions[role] });
+      res.cookies.set(name, token, { ...options, expires });
+      return res;
+    }),
+    session: endpoint(async (req, db) => {
+      try {
+        const user = await authorize(db, tokenOf(req, role), undefined, role);
+        return json({ user, permissions: permissions[role] });
+      } catch (e) {
+        if (!(e instanceof ApiError) || e.status !== 401 || !tokenOf(req, role))
+          throw e;
+        return clear(401);
+      }
+    }),
+    logout: endpoint(async (req, db) => {
+      const token = tokenOf(req, role);
+      if (token) await revoke(db, token, role);
+      return clear();
+    }),
+    changePassword: endpoint(async (req, db) => {
+      const user = await authorize(db, tokenOf(req, role), undefined, role);
+      const data = changeSchema.parse(await body(req));
+      await throttle(db, user.email, "change");
+      const { version } = await authenticate(
+        db,
+        { email: user.email, password: data.currentPassword },
+        role,
+      );
+      await replacePassword(db, user.id, version, data.password);
+      return clear();
+    }),
+  };
+}
+export const { login, session, logout, changePassword } =
+  sessionHandlers("customer");
+export const adminAuth = sessionHandlers("admin");

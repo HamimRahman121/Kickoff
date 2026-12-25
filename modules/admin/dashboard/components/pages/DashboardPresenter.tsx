@@ -17,7 +17,7 @@ import { useRouter } from "next/navigation";
 import { useState, useTransition } from "react";
 import type { DashboardData } from "../../types/dashboard.component.types";
 import { money } from "@/modules/store/constants/delivery";
-import { handleAdminSession } from "@/modules/auth/handlers/admin-session.handlers";
+import { handleSignOut } from "@/modules/auth/handlers/auth.handlers";
 import { OrderTable, InventoryTable } from "../(table)/Records";
 const sections = [
   ["overview", "Overview", LayoutDashboard],
@@ -184,6 +184,9 @@ export default function DashboardPresenter({ data }: { data: DashboardData }) {
             </Link>
           ))}
         </div>
+        <a href="/admin/security" className="adminProfile">
+          My account
+        </a>
         <div className="account">
           <a href="/">
             <ArrowUpRight size={17} />
@@ -196,7 +199,7 @@ export default function DashboardPresenter({ data }: { data: DashboardData }) {
           <button
             aria-label="Sign out"
             onClick={() =>
-              handleAdminSession().catch(() =>
+              handleSignOut(true).catch(() =>
                 setError("Sign out failed. Retry."),
               )
             }

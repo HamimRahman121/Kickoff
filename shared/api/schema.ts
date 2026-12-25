@@ -39,3 +39,18 @@ export const orders = pgTable("orders", {
   total: integer().notNull(),
   created: timestamp({ withTimezone: true }).defaultNow().notNull(),
 });
+
+export const pendingEmails = pgTable("pending_emails", {
+  email: text().primaryKey(),
+  digest: text().notNull().unique(),
+  expires: timestamp({ withTimezone: true }).notNull(),
+});
+export const verifiedEmails = pgTable("verified_emails", {
+  userId: uuid("user_id")
+    .primaryKey()
+    .references(() => users.id, { onDelete: "cascade" }),
+  email: text().notNull(),
+  verifiedAt: timestamp("verified_at", { withTimezone: true })
+    .defaultNow()
+    .notNull(),
+});

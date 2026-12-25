@@ -14,6 +14,16 @@ export async function setup(db: PgDatabase<any>) {
       id uuid PRIMARY KEY DEFAULT gen_random_uuid(), email text NOT NULL UNIQUE, name text NOT NULL,
       password_hash text NOT NULL, role text NOT NULL DEFAULT 'customer' CHECK(role IN ('customer','admin'))
     )`);
+    await tx.execute(sql`CREATE TABLE IF NOT EXISTS pending_emails (
+      email text PRIMARY KEY, digest text NOT NULL UNIQUE, expires timestamptz NOT NULL
+    )`);
+    await tx.execute(
+      sql`CREATE INDEX IF NOT EXISTS pending_expiry ON pending_emails(expires)`,
+    );
+    await tx.execute(sql`CREATE TABLE IF NOT EXISTS verified_emails (
+      user_id uuid PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+      email text NOT NULL, verified_at timestamptz NOT NULL DEFAULT now()
+    )`);
     await tx.execute(sql`CREATE TABLE IF NOT EXISTS sessions (
       digest text PRIMARY KEY, user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE, expires timestamptz NOT NULL
     )`);

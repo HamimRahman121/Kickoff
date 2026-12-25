@@ -1,5 +1,6 @@
 "use client";
-import { useState, useRef } from "react";
+import { useSessionQuery } from "@/modules/auth/hooks/useSessionQuery";
+import { useEffect, useState, useRef } from "react";
 import {
   Trash2,
   CircleCheck,
@@ -30,6 +31,15 @@ import {
 const emptyDraft = { name: "", phone: "", district: "", address: "" };
 export default function StorePresenter({ live }: { live: boolean }) {
   const query = useCatalog(live);
+  const { data: user } = useSessionQuery(live);
+  useEffect(() => {
+    const url = new URL(location.href);
+    if (url.searchParams.get("bag") === "1") {
+      modal.current?.showModal();
+      url.searchParams.delete("bag");
+      history.replaceState(history.state, "", url);
+    }
+  }, []);
   const items = query.data ?? catalog;
   const { bag, change } = useCart();
   const [filter, select] = useState("Featured gear");
@@ -143,6 +153,7 @@ export default function StorePresenter({ live }: { live: boolean }) {
   return (
     <>
       <AppHeader
+        signedIn={!!user}
         count={lines.reduce((n, p) => n + p.quantity, 0)}
         saved={saved.length}
         filter={filter}
@@ -394,6 +405,25 @@ export default function StorePresenter({ live }: { live: boolean }) {
         {panel === "bag" && (
           <>
             <h2>YOUR BAG</h2>
+            {live && (
+              <p className="my-3 text-sm">
+                {user ? (
+                  <a className="underline break-all" href="/account">
+                    Signed in as {user.name}
+                  </a>
+                ) : (
+                  <>
+                    <a
+                      className="underline font-bold"
+                      href="/auth/signin?bag=1"
+                    >
+                      Sign in
+                    </a>{" "}
+                    to save this order, or continue as a guest.
+                  </>
+                )}
+              </p>
+            )}
             {!lines.length && <p className="my-6">Your bag is empty.</p>}
             {lines.map((p) => (
               <div
@@ -462,7 +492,11 @@ export default function StorePresenter({ live }: { live: boolean }) {
                     unavailable ||
                     query.isFetching
                   }
-                  onClick={() => open("checkout")}
+                  onClick={() => {
+                    if (user && !draft.name)
+                      setDraft({ ...draft, name: user.name });
+                    open("checkout");
+                  }}
                 >
                   {!live
                     ? "Preview · Checkout offline"
@@ -629,6 +663,11 @@ export default function StorePresenter({ live }: { live: boolean }) {
           <div role="status">
             <CircleCheck size={44} className="mb-5 text-green-700" />
             <h2>Order received</h2>
+            {user && (
+              <a className="underline inline-block mt-4" href="/account">
+                View my orders
+              </a>
+            )}
             <p className="mt-4">
               Pay <b>{money(receipt.total)}</b> when your order arrives.
             </p>
